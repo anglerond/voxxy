@@ -24,7 +24,7 @@ project-root/
 ```
 
 ## Run
-
+- See scripts headers for more options
 ```
 python sripts/synthetic_data.py                              # generate validation data
 python scripts/analyze_topics.py --embedder minilm           # production embedder

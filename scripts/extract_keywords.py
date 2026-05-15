@@ -15,8 +15,8 @@ Expected layout (script lives in scripts/):
 
 Two embedders are supported, both selected via --embedder:
 
-    python scripts/analyze_topics.py --embedder minilm   # production
-    python scripts/analyze_topics.py --embedder tfidf    # offline fallback
+    python scripts/extract_keywords.py --embedder minilm   # production
+    python scripts/extract_keywords.py --embedder tfidf    # offline fallback
 
 With --embedder minilm, the sentence-transformer model is downloaded on
 first run (~450MB); subsequent runs are offline. Use --cache-dir to
@@ -24,11 +24,24 @@ point the whole HF stack at a chosen location, --local-only to forbid
 network access (cache must be populated), and --download-only to
 pre-populate the cache without running the rest of the pipeline:
 
-    python scripts/analyze_topics.py --download-only --cache-dir ./models
-    python scripts/analyze_topics.py --embedder minilm --cache-dir ./models --local-only
+    python scripts/extract_keywords.py --download-only --cache-dir ./models
+    python scripts/extract_keywords.py --embedder minilm --cache-dir ./models --local-only
 
 The --embedder tfidf backend is fully offline and requires no downloads;
 it ignores --cache-dir, --local-only, and --download-only.
+
+Optionally bias topic discovery toward keywords of interest with
+``--seed-keywords`` (comma-separated within a group, groups separated
+by ``;``) and/or ``--seed-keywords-file`` (one group per line, blank
+lines and ``#``-prefixed lines ignored). The natural BERTopic
+clustering still runs; each document's embedding is nudged toward its
+nearest seed group (with the corpus mean acting as a fall-through
+anchor for documents unrelated to any seed), so seeded topics get
+sharpened without suppressing the unseeded ones. Works with both
+embedders:
+
+    python scripts/extract_keywords.py --seed-keywords "pizza,pasta;climat,rechauffement"
+    python scripts/extract_keywords.py --embedder tfidf --seed-keywords-file ./brand_keywords.txt
 
 Design notes:
     - We intentionally do not lemmatize or strip hashtags. Hashtags are
@@ -100,6 +113,7 @@ _bootstrap_hf_env()  # MUST run before the HF-touching imports below
 import json
 import logging
 from collections import Counter, defaultdict
+from collections.abc import Callable
 
 import numpy as np
 import pandas as pd
@@ -107,6 +121,7 @@ from bertopic import BERTopic
 from hdbscan import HDBSCAN
 from sklearn.decomposition import TruncatedSVD
 from sklearn.feature_extraction.text import CountVectorizer, TfidfVectorizer
+from sklearn.metrics.pairwise import cosine_similarity
 from umap import UMAP
 
 from _french import FRENCH_EMBED_MODEL, FRENCH_STOPWORDS, FRENCH_TOKEN_PATTERN
@@ -187,6 +202,41 @@ def embed_minilm(texts: list[str]) -> np.ndarray:
     return model.encode(texts, show_progress_bar=False, convert_to_numpy=True)
 
 
+def _fit_tfidf_pipeline(
+    texts: list[str],
+    n_components: int = 50,
+) -> tuple[np.ndarray, Callable[[list[str]], np.ndarray]]:
+    """Fit TF-IDF + TruncatedSVD on ``texts`` and return both the corpus
+    embedding matrix and a ``transform`` closure that can embed new
+    strings into the same space.
+
+    Used by :func:`embed_tfidf` for the standard path, and by
+    :func:`_make_embedder` when seed-keyword groups need to be embedded
+    through the corpus-fitted pipeline (re-fitting TF-IDF on the seeds
+    alone would put them in a different vocabulary/SVD basis, and the
+    cosine similarity between seed and document vectors would be
+    meaningless).
+
+    :param texts: Corpus documents to fit on.
+    :param n_components: Target SVD output dimension, clamped to
+                         ``min(n_components, n_terms - 1, n_texts - 1)``
+                         exactly as in :func:`embed_tfidf`.
+    :returns: ``(corpus_embeddings, transform)``. Calling
+              ``transform(new_texts)`` runs the new texts through the
+              already-fitted TF-IDF vectorizer and SVD.
+    """
+    tfidf = TfidfVectorizer(**_FRENCH_VEC_KWARGS)
+    X = tfidf.fit_transform(texts)
+    n_components = min(n_components, X.shape[1] - 1, X.shape[0] - 1)
+    svd = TruncatedSVD(n_components=n_components, random_state=42)
+    corpus_embeddings = svd.fit_transform(X)
+
+    def transform(new_texts: list[str]) -> np.ndarray:
+        return svd.transform(tfidf.transform(new_texts))
+
+    return corpus_embeddings, transform
+
+
 def embed_tfidf(texts: list[str], n_components: int = 50) -> np.ndarray:
     """Embed texts with TF-IDF + TruncatedSVD as an offline fallback.
 
@@ -209,11 +259,8 @@ def embed_tfidf(texts: list[str], n_components: int = 50) -> np.ndarray:
               ``(len(texts), effective_n_components)``.
     :rtype: numpy.ndarray
     """
-    tfidf = TfidfVectorizer(**_FRENCH_VEC_KWARGS)
-    X = tfidf.fit_transform(texts)
-    n_components = min(n_components, X.shape[1] - 1, X.shape[0] - 1)
-    svd = TruncatedSVD(n_components=n_components, random_state=42)
-    return svd.fit_transform(X)
+    embeddings, _ = _fit_tfidf_pipeline(texts, n_components)
+    return embeddings
 
 
 def embed(texts: list[str], backend: str) -> np.ndarray:
@@ -237,6 +284,149 @@ def embed(texts: list[str], backend: str) -> np.ndarray:
     if backend == "tfidf":
         return embed_tfidf(texts)
     raise ValueError(f"unknown embedder: {backend!r}")
+
+
+# --- Seed-keyword guidance -------------------------------------------------
+#
+# Optional bias toward user-provided keyword groups. Mirrors BERTopic's
+# guided-topic-modeling primitive (`seed_topic_list`), but applied
+# ourselves because BERTopic's implementation routes seed embedding
+# through `self.embedding_model`, which we set to None to pass
+# precomputed embeddings. Doing the boost here keeps the two backends
+# (minilm, tfidf) on the same path.
+
+def _make_embedder(
+    backend: str,
+    corpus_texts: list[str],
+) -> tuple[np.ndarray, Callable[[list[str]], np.ndarray]]:
+    """Embed the corpus AND return a function to embed new strings in
+    the same space.
+
+    The corpus is embedded exactly as :func:`embed` would do it, so this
+    is a drop-in upgrade whenever the caller will later need to embed
+    additional strings (currently: seed-keyword groups) consistently
+    with the corpus.
+
+    * ``minilm``: the same SentenceTransformer instance is reused for
+      both calls.
+    * ``tfidf``: the TF-IDF vectorizer and SVD are fit once on the
+      corpus; the returned closure applies both to new strings.
+
+    :param backend: ``"minilm"`` or ``"tfidf"``.
+    :param corpus_texts: Documents to embed.
+    :returns: ``(corpus_embeddings, embed_new)``.
+    :raises ValueError: If ``backend`` is unknown.
+    """
+    if backend == "minilm":
+        model = _load_sentence_transformer()
+
+        def embed_new(new_texts: list[str]) -> np.ndarray:
+            return model.encode(new_texts, show_progress_bar=False,
+                                convert_to_numpy=True)
+
+        return embed_new(corpus_texts), embed_new
+
+    if backend == "tfidf":
+        corpus_embeddings, embed_new = _fit_tfidf_pipeline(corpus_texts)
+        return corpus_embeddings, embed_new
+
+    raise ValueError(f"unknown embedder: {backend!r}")
+
+
+def _load_seed_groups(
+    inline: str | None,
+    path: Path | None,
+) -> list[list[str]]:
+    """Parse seed-keyword groups from the two CLI sources.
+
+    Two formats, both reduce to a list of keyword groups (each group is
+    a list of keywords):
+
+    * **Inline** (``--seed-keywords``): groups separated by ``;``,
+      keywords within a group separated by ``,``. Example:
+      ``"pizza,pasta,risotto;climat,rechauffement"`` → two groups.
+    * **File** (``--seed-keywords-file``): one group per non-empty,
+      non-comment line; keywords comma-separated within a line. Lines
+      starting with ``#`` and blank lines are skipped.
+
+    Both sources may be combined; the file's groups are appended after
+    the inline groups in declaration order.
+
+    :param inline: Raw value of ``--seed-keywords`` (or ``None``).
+    :param path: Value of ``--seed-keywords-file`` (or ``None``).
+    :returns: List of groups. Empty list if both arguments are absent.
+    """
+    groups: list[list[str]] = []
+
+    def _parse_group_line(line: str) -> list[str]:
+        return [kw.strip() for kw in line.split(",") if kw.strip()]
+
+    if inline:
+        for raw_group in inline.split(";"):
+            kws = _parse_group_line(raw_group)
+            if kws:
+                groups.append(kws)
+
+    if path is not None:
+        with path.open("r", encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line or line.startswith("#"):
+                    continue
+                kws = _parse_group_line(line)
+                if kws:
+                    groups.append(kws)
+
+    return groups
+
+
+def _apply_seed_boost(
+    embeddings: np.ndarray,
+    seed_groups: list[list[str]],
+    embed_new: Callable[[list[str]], np.ndarray],
+    weight: tuple[int, int] = (3, 1),
+) -> np.ndarray:
+    """Pull each document's embedding partway toward its nearest seed
+    group.
+
+    Mirrors BERTopic's guided-topic-modeling math:
+
+    1. Join each seed group's keywords into one space-separated string
+       and embed that single string. This gives one vector per group.
+    2. Append the corpus-mean embedding as an extra "anchor". Documents
+       that don't sit near any seed group will get matched to this
+       anchor, and blending a vector with the corpus mean barely moves
+       it — so natural (unseeded) topics survive the boost.
+    3. Assign each document to its highest-cosine-similarity target
+       (seed group or anchor).
+    4. Replace each document embedding with a weighted average of the
+       original and the matched target, defaulting to 3:1 (i.e.
+       ``0.75 * doc + 0.25 * target``). The default mirrors BERTopic.
+
+    :param embeddings: Corpus embeddings, shape ``(n_docs, d)``.
+    :param seed_groups: List of keyword groups (each a list of strings).
+    :param embed_new: Closure that embeds new strings into the same
+                      space as ``embeddings`` — typically returned by
+                      :func:`_make_embedder`.
+    :param weight: ``(w_doc, w_target)`` weights for the blend. Larger
+                   ``w_target`` pulls documents more aggressively toward
+                   their seed group.
+    :returns: Boosted embeddings, same shape as ``embeddings``. The
+              original ``embeddings`` array is not modified.
+    """
+    if not seed_groups:
+        return embeddings
+
+    seed_strings = [" ".join(group) for group in seed_groups]
+    seed_embeddings = embed_new(seed_strings)
+    # Anchor for documents that match no seed group well: the corpus
+    # centroid. Blending a vector with the centroid barely moves it.
+    anchor = embeddings.mean(axis=0, keepdims=True)
+    targets = np.vstack([seed_embeddings, anchor])
+
+    nearest = np.argmax(cosine_similarity(embeddings, targets), axis=1)
+    return np.average([embeddings, targets[nearest]], weights=list(weight),
+                      axis=0)
 
 
 # --- Topic modeling --------------------------------------------------------
@@ -490,6 +680,21 @@ def _build_parser() -> argparse.ArgumentParser:
                     help="Just download the embedder model into the cache and "
                          "exit. Use to pre-populate cache before --local-only "
                          "runs. No-op for --embedder tfidf.")
+    ap.add_argument("--seed-keywords", type=str, default=None,
+                    help="Optional seed keywords to bias topic discovery "
+                         "toward user-specified subjects. Comma-separated "
+                         "within a group; ';' separates groups. Example: "
+                         "--seed-keywords 'pizza,pasta;climat,rechauffement'. "
+                         "Merged with the natural BERTopic clustering — "
+                         "documents far from every seed group are anchored "
+                         "to the corpus mean and unaffected. Works with both "
+                         "--embedder choices.")
+    ap.add_argument("--seed-keywords-file", type=Path, default=None,
+                    help="Path to a UTF-8 text file with seed keywords. One "
+                         "group per line, comma-separated within a line. "
+                         "Blank lines and lines starting with '#' are "
+                         "ignored. Can be combined with --seed-keywords; "
+                         "both sources are concatenated.")
     return ap
 
 
@@ -541,6 +746,11 @@ def main() -> None:
     * ``--download-only`` triggers an embedder download and exits
       (useful for pre-populating the cache before an offline run). It
       is a no-op for ``--embedder tfidf``.
+    * ``--seed-keywords`` and/or ``--seed-keywords-file`` apply a
+      guided-topic-modeling boost to the embeddings before BERTopic is
+      fitted: each document is pulled partway toward its nearest seed
+      group, with the corpus mean acting as an anchor for documents
+      that match no group. Natural topics still emerge.
     * A missing input file is reported with a hint to generate the
       synthetic dataset.
 
@@ -575,10 +785,24 @@ def main() -> None:
     df = load_posts(args.input)
     logging.info("Loaded %d posts from %s", len(df), args.input)
 
+    seed_groups = _load_seed_groups(args.seed_keywords, args.seed_keywords_file)
+
     texts = df["text_clean"].tolist()
     logging.info("Embedding with backend=%s ...", args.embedder)
-    embeddings = embed(texts, args.embedder)
+    if seed_groups:
+        # _make_embedder also gives us the same-space embedder for seeds.
+        embeddings, embed_new = _make_embedder(args.embedder, texts)
+    else:
+        embeddings = embed(texts, args.embedder)
     logging.info("  embeddings shape: %s", embeddings.shape)
+
+    if seed_groups:
+        logging.info("Applying seed-keyword boost: %d group(s), %d keyword(s) "
+                     "total.",
+                     len(seed_groups), sum(len(g) for g in seed_groups))
+        for i, group in enumerate(seed_groups):
+            logging.info("  seed group %d: %s", i, ", ".join(group))
+        embeddings = _apply_seed_boost(embeddings, seed_groups, embed_new)
 
     logging.info("Fitting BERTopic (min_topic_size=%d) ...", args.min_topic_size)
     model, topics = fit_topics(texts, embeddings,
