@@ -123,11 +123,8 @@ Default to the first; offer the second only as an export endpoint.
 
 ## 9. Recommended build order
 
-1. Connector + ingestion for one platform (Instagram is generally easier to start with for business accounts).
+1. Connector + ingestion for both platform 
 2. Document + time-series storage; verify post + engagement-over-time end-to-end.
 3. Minimal API: list accounts, list posts, raw engagement curve. Ship.
 4. Topic extraction pipeline, then `/topics` endpoints.
 5. Spread metrics, then visualization-shaped endpoints.
-6. Second platform (TikTok), reusing the connector interface.
-
-Want me to expand any one layer — say, the connector contract, the topic-modeling job, or the spread metric definitions — into something closer to implementable spec?
