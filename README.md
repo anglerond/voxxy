@@ -31,8 +31,7 @@ python scripts/analyze_topics.py --embedder minilm           # production embedd
 python scripts/analyze_topics.py --embedder tfidf            # offline fallback (lower quality)
 ```
 
-The `minilm` backend downloads `sentence-transformers/all-MiniLM-L6-v2`
-(~90MB) on first run. After that everything is local.
+The `minilm` backend downloads `OrdalieTech/Solon-embeddings-base-0.1` on first run (1.13 GB, 0.3B params, F32 tensors). After that everything is local.
 
 ## Input contract (provisional)
 

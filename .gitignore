@@ -6,7 +6,6 @@ outputs/*
 !outputs/.gitkeep
 
 scripts/__pycache__/
-scripts/README.md
 
 main.py
 README.md

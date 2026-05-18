@@ -3,10 +3,10 @@ Stage 3a: visualize keyword propagation across accounts over time.
 
 Reads:
     - <repo>/data/synthetic_posts.jsonl     (raw post timeline)
-    - <repo>/outputs/keyword_spread.json    (which keywords to plot)
+    - <repo>/output/keyword_spread.json    (which keywords to plot)
 
 Writes:
-    - <repo>/outputs/spread_timeline.html   (self-contained HTML, offline-OK)
+    - <repo>/output/spread_timeline.html   (self-contained HTML, offline-OK)
 
 The chart: small multiples, one panel per keyword, X = week, Y = cumulative
 post count, one line per account, colors consistent across panels.
@@ -21,7 +21,7 @@ accounts), ordered by total post count. Override with --keywords to
 force a specific list, or --top-n / --min-accounts to retune filtering.
 """
 from __future__ import annotations
-import argparse
+
 import json
 import logging
 import re
@@ -30,38 +30,21 @@ from pathlib import Path
 import pandas as pd
 import plotly.express as px
 
+from _defaults import STAGE3A_DEFAULTS
+from _io_utils import build_parser, load_posts, log_args
+
 logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
 
 
-# Same cleaning + matching policy as extract_keywords.py. Inlined here so
-# the viz script doesn't have to import the analysis stack.
-URL_RE = re.compile(r"https?://\S+")
-MENTION_RE = re.compile(r"(?<!\w)@\w+")
-
-
-def clean(text: str) -> str:
-    text = URL_RE.sub(" ", text)
-    text = MENTION_RE.sub(" ", text)
-    return " ".join(text.split())
-
+# Same keyword-matching policy as topics.py. Local because it's
+# TODO only used in this script; clean() and load_posts() are pulled from
+# _io_utils to keep the cleaning rule single-sourced across the pipeline.
 
 def _keyword_pattern(kw: str) -> re.Pattern[str]:
     """Word-boundary match for single words; substring for multi-word phrases."""
     if " " in kw or "-" in kw:
         return re.compile(re.escape(kw), re.IGNORECASE)
     return re.compile(r"\b" + re.escape(kw) + r"\b", re.IGNORECASE)
-
-
-def load_posts(path: Path) -> pd.DataFrame:
-    rows = [
-        json.loads(line)
-        for line in path.read_text(encoding="utf-8").splitlines()
-        if line.strip()
-    ]
-    df = pd.DataFrame(rows)
-    df["text_clean"] = df["text"].map(clean)
-    df["posted_at_dt"] = pd.to_datetime(df["posted_at"], utc=True)
-    return df
 
 
 def cumulative_by_account(df: pd.DataFrame, keywords: list[str]) -> pd.DataFrame:
@@ -116,12 +99,6 @@ def cumulative_by_account(df: pd.DataFrame, keywords: list[str]) -> pd.DataFrame
             pd.DataFrame(columns=["keyword", "account_id", "week", "cumulative"]))
 
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_INPUT = REPO_ROOT / "data" / "synthetic_posts.jsonl"
-DEFAULT_SPREAD = REPO_ROOT / "outputs" / "keyword_spread.json"
-DEFAULT_OUTPUT = REPO_ROOT / "outputs" / "spread_timeline.html"
-
-
 def _pick_keywords(spread: dict, top_n: int, min_accounts: int) -> list[str]:
     """Default policy: multi-account keywords, ordered by total post count."""
     candidates = [
@@ -133,23 +110,11 @@ def _pick_keywords(spread: dict, top_n: int, min_accounts: int) -> list[str]:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(
-        description="Stage 3a: render keyword propagation as an HTML chart."
-    )
-    ap.add_argument("--input", type=Path, default=DEFAULT_INPUT,
-                    help=f"Posts JSONL (default: {DEFAULT_INPUT})")
-    ap.add_argument("--spread", type=Path, default=DEFAULT_SPREAD,
-                    help=f"keyword_spread.json (default: {DEFAULT_SPREAD})")
-    ap.add_argument("--output", type=Path, default=DEFAULT_OUTPUT,
-                    help=f"HTML output file (default: {DEFAULT_OUTPUT})")
-    ap.add_argument("--min-accounts", type=int, default=2,
-                    help="Only chart keywords appearing in this many accounts.")
-    ap.add_argument("--top-n", type=int, default=12,
-                    help="At most this many keywords (ranked by total posts).")
-    ap.add_argument("--keywords",
-                    help="Comma-separated keywords to chart. Overrides "
-                         "--top-n and --min-accounts.")
-    args = ap.parse_args()
+    args = build_parser(
+        STAGE3A_DEFAULTS,
+        description="Stage 3a: render keyword propagation as an HTML chart.",
+    ).parse_args()
+    log_args(args)
 
     if not args.input.exists():
         raise SystemExit(f"Input file not found: {args.input}")
@@ -158,6 +123,12 @@ def main() -> None:
                          "Run extract_keywords.py first.")
 
     df = load_posts(args.input)
+    # posted_at_dt is a stage-3a concern (timeline binning), kept here
+    # rather than in _io_utils.load_posts so stages that don't need it
+    # don't pay the conversion cost. Idempotent if _io_utils ever starts
+    # producing this column itself.
+    df["posted_at_dt"] = pd.to_datetime(df["posted_at"], utc=True)
+
     spread = json.loads(args.spread.read_text(encoding="utf-8"))
 
     if args.keywords:
