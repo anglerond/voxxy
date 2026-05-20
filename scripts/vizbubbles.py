@@ -840,10 +840,10 @@ def prepare_posts_drilldown(
 # ---------------------------------------------------------------------------
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_INPUT = REPO_ROOT / "data" / "synthetic_posts.jsonl"
-DEFAULT_SPREAD = REPO_ROOT / "outputs" / "keyword_spread.json"
-DEFAULT_ACCOUNTS = REPO_ROOT / "outputs" / "accounts.json"
-DEFAULT_OUTPUT = REPO_ROOT / "outputs" / "spread_bubbles.html"
+DEFAULT_INPUT = REPO_ROOT / "data" / "01-normalize" / "synthetic_posts.jsonl"
+DEFAULT_SPREAD = REPO_ROOT / "data" / "02-enrich" / "keyword_spread.json"
+DEFAULT_ACCOUNTS = REPO_ROOT / "data" / "02-enrich" / "accounts.json"
+DEFAULT_OUTPUT = REPO_ROOT / "data" / "03-visualize" / "spread_bubbles.html"
 
 
 def _pick_keywords(spread: dict, top_n: int, min_accounts: int) -> list[str]:

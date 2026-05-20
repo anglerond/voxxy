@@ -9,14 +9,14 @@ Reads a JSONL of posts, clusters them into topics with BERTopic, and emits:
 
 Expected layout (script lives in scripts/):
     <repo>/
-      scripts/analyze_topics.py
-      data/synthetic_posts.jsonl
-      outputs/
+      scripts/topics.py
+      data/01-normalize/synthetic_posts.jsonl
+      data/02-enrich/
 
 Two embedders are supported, both selected via --embedder:
 
-    python scripts/extract_keywords.py --embedder minilm   # production
-    python scripts/extract_keywords.py --embedder tfidf    # offline fallback
+    python scripts/topics.py --embedder minilm   # production
+    python scripts/topics.py --embedder tfidf    # offline fallback
 
 With --embedder minilm, the sentence-transformer model is downloaded on
 first run (~450MB); subsequent runs are offline. Use --cache-dir to
@@ -24,8 +24,8 @@ point the whole HF stack at a chosen location, --local-only to forbid
 network access (cache must be populated), and --download-only to
 pre-populate the cache without running the rest of the pipeline:
 
-    python scripts/extract_keywords.py --download-only --cache-dir ./models
-    python scripts/extract_keywords.py --embedder minilm --cache-dir ./models --local-only
+    python scripts/topics.py --download-only --cache-dir ./models
+    python scripts/topics.py --embedder minilm --cache-dir ./models --local-only
 
 The --embedder tfidf backend is fully offline and requires no downloads;
 it ignores --cache-dir, --local-only, and --download-only.
@@ -40,8 +40,8 @@ anchor for documents unrelated to any seed), so seeded topics get
 sharpened without suppressing the unseeded ones. Works with both
 embedders:
 
-    python scripts/extract_keywords.py --seed-keywords "pizza,pasta;climat,rechauffement"
-    python scripts/extract_keywords.py --embedder tfidf --seed-keywords-file ./brand_keywords.txt
+    python scripts/topics.py --seed-keywords "pizza,pasta;climat,rechauffement"
+    python scripts/topics.py --embedder tfidf --seed-keywords-file ./brand_keywords.txt
 
 Design notes:
     - We intentionally do not lemmatize or strip hashtags. Hashtags are
@@ -89,7 +89,7 @@ from umap import UMAP
 if TYPE_CHECKING:
     from bertopic import BERTopic
 
-from _french import FRENCH_EMBED_MODEL, FRENCH_STOPWORDS, FRENCH_TOKEN_PATTERN
+from _french import FRENCH_EMBED_MODEL, FRENCH_STOPWORDS, FRENCH_TOKEN_PATTERN, FRENCH_VEC_KWARGS
 from _defaults import STAGE1_DEFAULTS
 
 from _io_utils import load_posts, log_hf_env, log_args, write_accounts, build_parser, configure_hf_env
@@ -99,16 +99,8 @@ logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
 
 EMBED_MODEL = FRENCH_EMBED_MODEL
 
-# Shared config for the c-TF-IDF labelling vectorizer (CountVectorizer
-# inside BERTopic) and the TF-IDF fallback embedder. Kept in one place
-# so the two stay consistent: same tokenization rules, same stopwords,
-# same n-gram range.
-_FRENCH_VEC_KWARGS = dict(
-    ngram_range=(1, 2),
-    min_df=2,
-    stop_words=FRENCH_STOPWORDS,
-    token_pattern=FRENCH_TOKEN_PATTERN,
-)
+
+
 
 
 # --- Embedding -------------------------------------------------------------
@@ -193,7 +185,7 @@ def _fit_tfidf_pipeline(
               ``transform(new_texts)`` runs the new texts through the
               already-fitted TF-IDF vectorizer and SVD.
     """
-    tfidf = TfidfVectorizer(**_FRENCH_VEC_KWARGS)
+    tfidf = TfidfVectorizer(**FRENCH_VEC_KWARGS)
     X = tfidf.fit_transform(texts)
     n_components = min(n_components, X.shape[1] - 1, X.shape[0] - 1)
     svd = TruncatedSVD(n_components=n_components, random_state=42)
@@ -212,7 +204,7 @@ def embed_tfidf(texts: list[str], n_components: int = 50) -> np.ndarray:
     downloads. Useful for CI runs, quick local iteration, and verifying
     the rest of the pipeline is wired correctly.
 
-    Uses :data:`_FRENCH_VEC_KWARGS` (shared with the BERTopic labelling
+    Uses :data:`FRENCH_VEC_KWARGS` (shared with the BERTopic labelling
     vectorizer) so the tokenization rules stay consistent across the
     two embedders.
 
@@ -410,7 +402,7 @@ def fit_topics(texts: list[str], embeddings: np.ndarray,
     * HDBSCAN with EOM cluster selection and ``min_cluster_size`` equal
       to ``min_topic_size``
     * A French CountVectorizer for c-TF-IDF topic labelling, sharing
-      :data:`_FRENCH_VEC_KWARGS` with the TF-IDF fallback embedder
+      :data:`FRENCH_VEC_KWARGS` with the TF-IDF fallback embedder
     * ``language="multilingual"`` so BERTopic does not strip accents
       from generated topic labels
 
@@ -444,7 +436,7 @@ def fit_topics(texts: list[str], embeddings: np.ndarray,
                             metric="euclidean",
                             cluster_selection_method="eom",
                             prediction_data=True)
-    vectorizer = CountVectorizer(**_FRENCH_VEC_KWARGS)
+    vectorizer = CountVectorizer(**FRENCH_VEC_KWARGS)
     model = BERTopic(
         language="multilingual",  # disables BERTopic's internal ASCII-only
                                   # regex used for topic-label generation
@@ -612,12 +604,6 @@ def evaluate_against_ground_truth(df: pd.DataFrame, topics: list[int]) -> None:
     purity = crosstab.max(axis=1).sum() / crosstab.values.sum()
     logging.info("Purity vs ground truth: %.3f", purity)
 
-
-# --- Entrypoint ------------------------------------------------------------
-
-# REPO_ROOT = Path(__file__).resolve().parent.parent
-# DEFAULT_INPUT = REPO_ROOT / "data" / "synthetic_posts.jsonl"
-# DEFAULT_OUTDIR = REPO_ROOT / "outputs"
 
 
 def write_outputs(outdir: Path, model: BERTopic, df: pd.DataFrame,

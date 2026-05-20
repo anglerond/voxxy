@@ -5,6 +5,7 @@ models
 outputs/*
 !outputs/.gitkeep
 
+arxiv/
 scripts/__pycache__/
 
 main.py

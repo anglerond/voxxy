@@ -116,3 +116,15 @@ FRENCH_TOKEN_PATTERN: str = r"(?u)\b[^\W\d_]{2,}\b"
 # retrieval. Our pipeline is symmetric (post-to-post, term-to-term), so
 # no prefix is applied.
 FRENCH_EMBED_MODEL: str = "OrdalieTech/Solon-embeddings-base-0.1"
+
+
+# Shared config for the c-TF-IDF labelling vectorizer (CountVectorizer
+# inside BERTopic) and the TF-IDF fallback embedder. Kept in one place
+# so the two stay consistent: same tokenization rules, same stopwords,
+# same n-gram range.
+FRENCH_VEC_KWARGS = dict(
+    ngram_range=(1, 2),
+    min_df=2,
+    stop_words=FRENCH_STOPWORDS,
+    token_pattern=FRENCH_TOKEN_PATTERN,
+)

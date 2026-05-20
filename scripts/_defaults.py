@@ -15,8 +15,8 @@ from typing import Any
 
 STAGE1_DEFAULTS: dict[str, Any] = {
     # I/O
-    "input":              Path("data/synthetic_posts.jsonl"),
-    "outdir":             Path("outputs"),
+    "input":              Path("data/01-normalize/synthetic_posts.jsonl"),
+    "outdir":             Path("data/02-enrich"),
     # Topic model
     "embedder":           "minilm",  # "tfidf" or "minilm"
     "min_topic_size":     8,
@@ -30,8 +30,8 @@ STAGE1_DEFAULTS: dict[str, Any] = {
 }
 
 STAGE2_DEFAULTS: dict[str, Any] = {
-    "input":             Path("data/synthetic_posts.jsonl"),
-    "outdir":            Path("outputs"),
+    "input":             Path("data/01-normalize/synthetic_posts.jsonl"),
+    "outdir":            Path("data/02-enrich"),
     "top_k_per_account": 10,
     "user_keywords":     None,
     "expand":            False,
@@ -42,9 +42,9 @@ STAGE2_DEFAULTS: dict[str, Any] = {
 }
 
 STAGE3A_DEFAULTS: dict[str, Any] = {
-    "input":        Path("data/synthetic_posts.jsonl"),
-    "spread":       Path("outputs/keyword_spread.json"),
-    "output":       Path("outputs/spread_timeline.html"),
+    "input":        Path("data/01-normalize/synthetic_posts.jsonl"),
+    "spread":       Path("data/02-enrich/keyword_spread.json"),
+    "output":       Path("data/03-visualize/spread_timeline.html"),
     "min_accounts": 2,
     "top_n":        12,
     "keywords":     None,

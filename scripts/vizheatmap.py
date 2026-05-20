@@ -1,5 +1,6 @@
 """
-Static Dash heatmap of keyword spread.
+Stage 3c (Phase 4): Static Dash heatmap of keyword spread.
+
 
   Y axis : keywords, sorted by total_posts (highest volume at top)
   X axis : weeks (chronological, earliest -> most recent)
@@ -21,9 +22,9 @@ from dash import Dash, dcc, html
 # Load data
 # ---------------------------------------------------------------------------
 REPO_ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_OUTPUT = REPO_ROOT / "outputs" / "heatmap.html"
+DEFAULT_OUTPUT = REPO_ROOT / "data" / "03-visualize" / "heatmap.html"
 
-DATA_PATH = REPO_ROOT / "outputs" / "keyword_spread.json"
+DATA_PATH = REPO_ROOT / "data" / "02-enrich" / "keyword_spread.json"
 with DATA_PATH.open(encoding="utf-8") as f:
     raw = json.load(f)
 
@@ -59,7 +60,7 @@ fig = go.Figure(
         y=y_labels,
         colorscale="YlOrRd",
         hovertemplate="Keyword: %{y}<br>Week: %{x}<br>Posts: %{z}<extra></extra>",
-        colorbar=dict(title="Posts / week"),
+        colorbar={"title": "Posts / week"},
         xgap=1,
         ygap=1,
     )
@@ -69,9 +70,9 @@ fig.update_layout(
     title="Keyword volume over time",
     xaxis_title="Week",
     yaxis_title="Keyword (total posts)",
-    yaxis=dict(autorange="reversed"),  # highest volume on top
+    yaxis={"autorange": "reversed"},  # highest volume on top
     height=max(400, 22 * len(y_labels) + 150),
-    margin=dict(l=180, r=40, t=70, b=80),
+    margin={"l": 180, "r": 40, "t": 70, "b": 80},
     template="plotly_white",
 )
 
