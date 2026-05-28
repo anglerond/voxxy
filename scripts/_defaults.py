@@ -21,24 +21,27 @@ STAGE1_DEFAULTS: dict[str, Any] = {
     "embedder":           "minilm",  # "tfidf" or "minilm"
     "min_topic_size":     8,
     # HuggingFace cache / offline mode
-    "cache_dir":          "./models",
+    "cache_dir":          "~\.cache\huggingface",
     "local_only":         True,
     "download_only":      False,
     # Seeded topic modelling
-    "seed_keywords":      None,  # comma-separated list of keywords, e.g. "cat,dog;apple,banana"
+    "seed_keywords":      None,  # comma-separated list of keywords, grouped by semicolon, e.g. "cat,dog;apple,banana"
     "seed_keywords_file": None,
+    # NER defaults
+    "ner_model":          "Jean-Baptiste/camembert-ner",
+    "ner":                True,  # whether to run NER at all; if False, --ner-model is ignored
 }
 
 STAGE2_DEFAULTS: dict[str, Any] = {
     "input":             Path("data/01-normalize/synthetic_posts.jsonl"),
     "outdir":            Path("data/02-enrich"),
     "top_k_per_account": 10,
-    "user_keywords":     None,
     "expand":            False,
+    "user_keywords":     None,  # comma-separated list of keywords, grouped by semicolon, e.g. "cat,dog;apple,banana"
     "n_neighbors":       5,
-    "cache_dir":         None,
-    "local_only":        False,
-    "download_only":     False,
+    "cache_dir":         "./models",
+    "local_only":        True,
+    "download_only":     False
 }
 
 STAGE3A_DEFAULTS: dict[str, Any] = {

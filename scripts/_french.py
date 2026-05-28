@@ -116,6 +116,7 @@ FRENCH_TOKEN_PATTERN: str = r"(?u)\b[^\W\d_]{2,}\b"
 # retrieval. Our pipeline is symmetric (post-to-post, term-to-term), so
 # no prefix is applied.
 FRENCH_EMBED_MODEL: str = "OrdalieTech/Solon-embeddings-base-0.1"
+DEFAULT_NER_MODEL: str = "Jean-Baptiste/camembert-ner"
 
 
 # Shared config for the c-TF-IDF labelling vectorizer (CountVectorizer

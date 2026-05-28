@@ -66,9 +66,9 @@ def build_parser(
     ap.add_argument("--input",  type=Path, default=d["input"],
                     help="Posts JSONL (stage 1 and 3a input).")
     ap.add_argument("--outdir", type=Path, default=d["outdir"],
-                    help="Stage 1 output directory.")
+                    help="output directory.")
     ap.add_argument("--output", type=Path, default=d["output"],
-                    help="Stage 3a output file (single HTML).")
+                    help="output file.")
     ap.add_argument("--spread", type=Path, default=d["spread"],
                     help="keyword_spread.json (stage 3a input from analysis).")
 
@@ -138,6 +138,13 @@ def build_parser(
     ap.add_argument("--keywords", type=str, default=d["keywords"],
                     help="Stage 3a: comma-separated keywords to chart. Overrides "
                          "--top-n / --min-accounts.")
+    ap.add_argument("--ner", action="store_true", default=d["ner"],
+                    help="Enable PERSON named-entity recognition over post texts. "
+                    "Off by default; on adds a CamemBERT-NER pass (~440MB model, "
+                    "downloaded on first use into the HF cache).")
+    ap.add_argument("--ner-model", type=str, default=d["ner_model"],
+                    help=f"HuggingFace model id for NER. Default: {d['ner_model']}. "
+                    "Must produce PER or PERSON entity_group labels.")
 
     return ap
 

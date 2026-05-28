@@ -18,17 +18,16 @@ Two embedders are supported, both selected via --embedder:
     python scripts/topics.py --embedder minilm   # production
     python scripts/topics.py --embedder tfidf    # offline fallback
 
-With --embedder minilm, the sentence-transformer model is downloaded on
-first run (~450MB); subsequent runs are offline. Use --cache-dir to
-point the whole HF stack at a chosen location, --local-only to forbid
-network access (cache must be populated), and --download-only to
-pre-populate the cache without running the rest of the pipeline:
+The minilm backend expects its sentence-transformer model (and, if
+``--ner`` is set, the CamemBERT-NER model) to already be present in the
+default HuggingFace cache (``~/.cache/huggingface``). If they are not,
+the script emits a warning telling you to run::
 
-    python scripts/topics.py --download-only --cache-dir ./models
-    python scripts/topics.py --embedder minilm --cache-dir ./models --local-only
+    python download.py            # both models
+    python download.py --embed    # embedder only
+    python download.py --ner      # NER only
 
-The --embedder tfidf backend is fully offline and requires no downloads;
-it ignores --cache-dir, --local-only, and --download-only.
+The ``tfidf`` backend is fully offline and requires no downloads.
 
 Optionally bias topic discovery toward keywords of interest with
 ``--seed-keywords`` (comma-separated within a group, groups separated
@@ -91,6 +90,12 @@ if TYPE_CHECKING:
 
 from _french import FRENCH_EMBED_MODEL, FRENCH_STOPWORDS, FRENCH_TOKEN_PATTERN, FRENCH_VEC_KWARGS
 from _defaults import STAGE1_DEFAULTS
+from ner import extract_spans_for_texts
+# Collocation analysis lives in its own module so it can be tested and
+# re-run independently. Model downloads (embedder + NER) live in
+# download.py. Imported as a namespace so call sites read as
+# `colloc.topic_collocations(...)` etc.
+import colloc
 
 from _io_utils import load_posts, log_hf_env, log_args, write_accounts, build_parser, configure_hf_env
 
@@ -102,17 +107,17 @@ EMBED_MODEL = FRENCH_EMBED_MODEL
 
 
 
-
 # --- Embedding -------------------------------------------------------------
 
 def _load_sentence_transformer():
     """Load the configured sentence-transformer embedder.
 
-    On failure (typically: offline mode with an empty cache) this
-    converts the underlying :class:`OSError` into a :class:`SystemExit`
-    with a guidance message that names the cache location, the offline
-    flag state, and the plausible fixes — including falling back to the
-    TF-IDF backend.
+    Expects the model to already live in the HuggingFace cache. On
+    failure (typically: model missing from cache, with the process
+    running in offline mode or without network access) this converts
+    the underlying :class:`OSError` into a :class:`SystemExit` with a
+    short message pointing at ``download.py`` — model downloads are
+    no longer a side responsibility of this script.
 
     The model name is taken from :data:`EMBED_MODEL`, which is sourced
     from :mod:`_french`.
@@ -125,21 +130,13 @@ def _load_sentence_transformer():
     try:
         return SentenceTransformer(EMBED_MODEL)
     except OSError as e:
-        offline = os.environ.get("HF_HUB_OFFLINE") == "1"
-        cache = os.environ.get(
-            "HF_HOME",
-            "~/.cache/huggingface (default — pass --cache-dir to override)",
-        )
+        cache = os.environ.get("HF_HOME", "~/.cache/huggingface")
         msg = [
-            f"Failed to load '{EMBED_MODEL}'.",
-            f"  Cache location: {cache}",
-            f"  Offline mode:   {offline}",
-            "Fixes:",
-            "  - First run: drop --local-only so the model can download.",
-            f"  - Or pre-populate the cache: "
-            f"python {Path(__file__).name} --download-only --cache-dir <path>",
-            "  - Or verify the cache directory actually contains the model files.",
-            "  - Or fall back to the offline backend: --embedder tfidf.",
+            f"WARNING: embedder '{EMBED_MODEL}' not available in the "
+            f"HuggingFace cache ({cache}).",
+            "Pre-populate the cache with:",
+            "  python download.py --embed",
+            "Or fall back to the offline backend: --embedder tfidf.",
             f"Underlying error: {e}",
         ]
         raise SystemExit("\n".join(msg)) from e
@@ -148,8 +145,8 @@ def _load_sentence_transformer():
 def embed_minilm(texts: list[str]) -> np.ndarray:
     """Embed texts with the production sentence-transformer.
 
-    HuggingFace cache and offline-mode settings are picked up from the
-    environment, configured by :func:`_io_utils.configure_hf_env`.
+    The model is expected to be already present in the HuggingFace
+    cache; see :func:`_load_sentence_transformer` for the failure mode.
 
     :param texts: One string per document to embed.
     :type texts: list[str]
@@ -230,8 +227,9 @@ def embed(texts: list[str], backend: str) -> np.ndarray:
     :type texts: list[str]
     :param backend: Backend name. One of:
 
-                    * ``"minilm"`` — sentence-transformer (needs HF on
-                      first run); see :func:`embed_minilm`.
+                    * ``"minilm"`` — sentence-transformer (requires the
+                      model to be in the HF cache; see
+                      :func:`embed_minilm`).
                     * ``"tfidf"`` — offline TF-IDF + SVD fallback;
                       see :func:`embed_tfidf`.
     :type backend: str
@@ -606,32 +604,36 @@ def evaluate_against_ground_truth(df: pd.DataFrame, topics: list[int]) -> None:
 
 
 
+
 def write_outputs(outdir: Path, model: BERTopic, df: pd.DataFrame,
-                   topics: list[int]) -> list[dict]:
-    """Serialize all stage-1 artefacts to ``outdir``.
+                  topics: list[int]) -> list[dict]:
+    """Persist all stage-1 outputs to ``outdir``.
 
-    Writes ``topics.json``, ``post_topics.jsonl``,
-    ``account_topic_mix.json``, ``accounts.json``, and (best-effort)
-    ``topic_barchart.html``. The barchart is wrapped in a try/except
-    because BERTopic's plotly path can fail on very small corpora; we
-    don't want a visualization glitch to discard the JSON outputs.
-
-    :returns: The ``topics_out`` list, so the caller can log a summary.
-    :rtype: list[dict]
+    Writes the topic records, per-post topic assignments, account-topic
+    mix, per-account metadata, the BERTopic bar chart, and (via
+    ``colloc``) the topic collocations, term frequencies, and
+    term-post index for the dashboard.
     """
     topics_out = topic_records(model, df, topics)
     posts_out = per_post_records(df, topics)
     mix_out = account_topic_mix(posts_out)
+    colloc_out = colloc.topic_collocations(df, topics, topics_out)
+    freq_out = colloc.term_frequencies(df, topics_out)
+    term_posts = colloc.term_post_index(df, topics_out)
 
     (outdir / "topics.json").write_text(
-        json.dumps(topics_out, indent=2, ensure_ascii=False),
-        encoding="utf-8")
+        json.dumps(topics_out, indent=2, ensure_ascii=False), encoding="utf-8")
     with (outdir / "post_topics.jsonl").open("w", encoding="utf-8") as f:
         for r in posts_out:
             f.write(json.dumps(r, ensure_ascii=False) + "\n")
     (outdir / "account_topic_mix.json").write_text(
-        json.dumps(mix_out, indent=2, ensure_ascii=False),
-        encoding="utf-8")
+        json.dumps(mix_out, indent=2, ensure_ascii=False), encoding="utf-8")
+    (outdir / "topic_collocations.json").write_text(
+        json.dumps(colloc_out, indent=2, ensure_ascii=False), encoding="utf-8")
+    (outdir / "term_frequencies.json").write_text(
+        json.dumps(freq_out, indent=2, ensure_ascii=False), encoding="utf-8")
+    (outdir / "term_posts.json").write_text(
+        json.dumps(term_posts, indent=2, ensure_ascii=False), encoding="utf-8")
     write_accounts(outdir / "accounts.json", df)
 
     try:
@@ -642,6 +644,7 @@ def write_outputs(outdir: Path, model: BERTopic, df: pd.DataFrame,
 
     return topics_out
 
+# --- Main and CLI ----------------------------------------------------------
 
 def main() -> None:
     """Command-line entrypoint.
@@ -649,18 +652,18 @@ def main() -> None:
     Parses arguments, loads posts, embeds them, fits BERTopic, and
     writes outputs to the chosen directory.
 
-    Special modes:
+    Model pre-downloading is no longer part of this script. If the
+    minilm embedder or the NER model is missing from the HuggingFace
+    cache, run ``python download.py`` first.
 
-    * ``--download-only`` triggers an embedder download and exits
-      (useful for pre-populating the cache before an offline run). It
-      is a no-op for ``--embedder tfidf``.
-    * ``--seed-keywords`` and/or ``--seed-keywords-file`` apply a
-      guided-topic-modeling boost to the embeddings before BERTopic is
-      fitted: each document is pulled partway toward its nearest seed
-      group, with the corpus mean acting as an anchor for documents
-      that match no group. Natural topics still emerge.
-    * A missing input file is reported with a hint to generate the
-      synthetic dataset.
+    ``--seed-keywords`` and/or ``--seed-keywords-file`` apply a
+    guided-topic-modeling boost to the embeddings before BERTopic is
+    fitted: each document is pulled partway toward its nearest seed
+    group, with the corpus mean acting as an anchor for documents
+    that match no group. Natural topics still emerge.
+
+    A missing input file is reported with a hint to generate the
+    synthetic dataset.
 
     :returns: ``None`` — outputs go to disk and to the ``logging``
               channel.
@@ -674,17 +677,6 @@ def main() -> None:
     configure_hf_env(args)  # sets env vars based on the relevant CLI flags
     log_hf_env(strict=args.local_only)
 
-    if args.download_only:
-        if args.embedder != "minilm":
-            logging.info("Nothing to download for --embedder %s; exiting.",
-                         args.embedder)
-            return
-        logging.info("Pre-downloading %s ...", EMBED_MODEL)
-        _load_sentence_transformer()  # triggers download into HF_HOME
-        logging.info("Done. Cache at %s",
-                     os.environ.get("HF_HOME", "~/.cache/huggingface"))
-        return
-
     if not args.input.exists():
         raise SystemExit(
             f"Input file not found: {args.input}\n"
@@ -693,9 +685,43 @@ def main() -> None:
         )
 
     args.outdir.mkdir(parents=True, exist_ok=True)
+
     df = load_posts(args.input)
     logging.info("Loaded %d posts from %s", len(df), args.input)
 
+    if args.ner:
+        logging.info("Running NER (model=%s) ...", args.ner_model)
+        person_spans = extract_spans_for_texts(
+            df["text"].tolist(),
+            enabled=True,
+            model_name=args.ner_model,
+        )
+    else:
+        # NER disabled: run only the @-mention regex inline. This path
+        # avoids any chance of triggering a transformers import at all,
+        # which matters when running with a minimal/CI install.
+        logging.info("NER disabled (--ner to enable); only @-mentions "
+                     "will be tagged.")
+        from ner import MENTION_RE  # pure-regex import, no HF deps
+        person_spans = [
+            [
+                {"start": m.start(), "end": m.end(),
+                 "text": m.group(), "kind": "mention"}
+                for m in MENTION_RE.finditer(t or "")
+            ]
+            for t in df["text"].tolist()
+        ]
+    df = df.assign(person_spans=pd.Series(person_spans, index=df.index))
+
+    # Sanity check: report span counts so it's obvious from the log
+    # whether NER produced anything or silently degraded to mentions.
+    n_with_spans = sum(1 for s in person_spans if s)
+    n_person = sum(1 for s in person_spans for x in s if x.get("kind") == "person")
+    n_mention = sum(1 for s in person_spans for x in s if x.get("kind") == "mention")
+    logging.info("Spans: %d posts have spans (%d PERSON, %d @mention).",
+                 n_with_spans, n_person, n_mention)
+
+    
     seed_groups = load_seed_groups(args.seed_keywords, args.seed_keywords_file)
 
     texts = df["text_clean"].tolist()
@@ -732,6 +758,7 @@ def main() -> None:
         logging.info("  topic %2d  size=%3d  label=%s",
                      t["topic_id"], t["size"], t["label"])
     evaluate_against_ground_truth(df, topics)
+    logging.info("Wrote collocations, term frequencies, and term-post index.")
     logging.info("Wrote outputs to %s/", args.outdir)
 
 

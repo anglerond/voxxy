@@ -35,8 +35,8 @@ Outputs (in <repo>/output/):
 Why this split: stage 1 (topics.py.py) asks "what topics are being
 discussed?" — clusters of posts. Stage 2 asks "what specific terms is
 each account using, and are those terms moving between accounts?" —
-which is what brand-spread analysis actually needs. Stage 3a
-(timeline.py) renders the timeline produced here as a chart.
+which is what brand-spread analysis actually needs. Stage 3
+(vizXX.py) renders the timeline produced here as charts.
 """
 from __future__ import annotations
 
