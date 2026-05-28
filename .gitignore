@@ -1,12 +1,14 @@
 .venv
 vox
 models
+.vscode
+arxiv
 
 outputs/*
 !outputs/.gitkeep
 
 scripts/__pycache__/
-scripts/README.md
+tests/__pycache__/
 
 main.py
 README.md

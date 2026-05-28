@@ -94,6 +94,24 @@ def current_pyproject_deps() -> list[str]:
 def deps_match(current: list[str], new: list[str]) -> bool:
     return sorted(current) == sorted(new)
 
+def log_installed_packages() -> None:
+    """Dump the resolved environment after sync.
+
+    Useful when a runtime error names a missing transitive dep
+    (protobuf, tiktoken, accelerate ...): grep this log instead of
+    spelunking through transformers' error messages.
+    """
+    try:
+        completed = subprocess.run(
+            ["uv", "pip", "list", "--format=columns"],
+            env=UV_ENV, capture_output=True, text=True, check=True,
+        )
+    except (FileNotFoundError, subprocess.CalledProcessError) as e:
+        logging.warning("Could not list installed packages: %s", e)
+        return
+    logging.info("Installed packages in %s:\n%s",
+                 VENV_DIR, completed.stdout.strip())
+
 
 def main() -> None:
     ensure_prerequisites()
@@ -122,6 +140,7 @@ def main() -> None:
     logging.info("Syncing the 'vox' environment...")
     run_uv(["sync"])
     logging.info("Done. Dependencies installed in %s.", VENV_DIR)
+    log_installed_packages()
 
 
 if __name__ == "__main__":

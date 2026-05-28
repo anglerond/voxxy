@@ -288,7 +288,7 @@ def generate() -> list[dict]:
 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_OUTPUT = REPO_ROOT / "data" / "synthetic_posts.jsonl"
+DEFAULT_OUTPUT = REPO_ROOT / "data" / "01-normalize" / "synthetic_posts.jsonl"
 
 
 def main() -> None:
